@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-fmt-clippy:
+    name: Format & Clippy (Linux headless)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy (default features)
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Clippy (no-default-features)
+        run: cargo clippy --no-default-features --lib --bins --locked -- -D warnings
+
+  test:
+    name: Test (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-gnu
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            toolchain: stable
+            check_pe: false
+            check_no_default: true
+          - label: windows-msvc
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            toolchain: stable-x86_64-pc-windows-msvc
+            check_pe: false
+            check_no_default: false
+          - label: windows-gnu
+            os: windows-latest
+            target: x86_64-pc-windows-gnu
+            toolchain: stable-x86_64-pc-windows-gnu
+            check_pe: true
+            check_no_default: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.label }}
+      - name: Build & test all targets (default features)
+        run: cargo test --locked --target ${{ matrix.target }} --all-targets
+      - name: Test lib without default features
+        if: matrix.check_no_default
+        run: cargo test --locked --target ${{ matrix.target }} --no-default-features --lib
+      - name: Verify docs parity against --list-tools
+        run: cargo test --locked --target ${{ matrix.target }} --test docs_parity_suite
+      - name: Audit Windows GNU PE imports
+        if: matrix.check_pe
+        shell: pwsh
+        run: |
+          $exe = "target/${{ matrix.target }}/debug/void-reverse-mcp.exe"
+          if (-not (Test-Path $exe)) { throw "missing binary: $exe" }
+          $dump = & objdump -p $exe
+          if ($LASTEXITCODE -ne 0) { throw "objdump failed with exit code $LASTEXITCODE" }
+          $badDll = $dump | Select-String -Pattern 'DLL Name:\s+.*\.dll\.dll\b' -CaseSensitive:$false
+          if ($badDll) {
+            Write-Error "Malformed *.dll.dll PE import detected:`n$($badDll -join "`n")"
+            exit 1
+          }
+          $inKernel32 = $false
+          $badSyms = @()
+          foreach ($line in $dump) {
+            if ($line -match '^\s*DLL Name:\s+(\S+)') {
+              $inKernel32 = ($Matches[1].ToLowerInvariant() -eq 'kernel32.dll')
+            } elseif ($inKernel32 -and $line -match '\b(WakeByAddress\w*|WaitOnAddress)\b') {
+              $badSyms += $line.Trim()
+            }
+          }
+          if ($badSyms.Count -gt 0) {
+            Write-Error "Forbidden KERNEL32.dll synchronization import(s):`n$($badSyms -join "`n")"
+            exit 1
+          }
+          Write-Host "PE import audit passed: 0 *.dll.dll, 0 KERNEL32.dll!WakeByAddress*/WaitOnAddress"

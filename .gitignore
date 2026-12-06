@@ -1,0 +1,11 @@
+/target
+/dist
+Cargo.lock.bak
+*.vrev
+*.voidproj
+*.bak
+*.tmp
+.env
+.env.*
+.DS_Store
+Thumbs.db
