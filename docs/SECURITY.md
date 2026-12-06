@@ -36,9 +36,9 @@ Runtime rules:
 |---|---|---|
 | Empty / whitespace | Rejected (`INVALID_PARAMS`) | Rejected (`INVALID_PARAMS`) |
 | NUL byte (`\0`) | Rejected (`PATH_DENIED`) | Rejected (`PATH_DENIED`) |
-| Win32 device namespace (`\\.\...` or `//./...`) | Rejected (`PATH_DENIED`) | Rejected (`PATH_DENIED`) |
+| Win32/NT device namespace (`\\.\`, `\\?\GLOBALROOT*`, `\\?\GLOBAL\*`, `\\?\Device\*`, `\\?\PIPE\*`, `\??\*`) | Rejected (`PATH_DENIED`) | Rejected (`PATH_DENIED`) |
 | Windows alternate data stream / colon in filename tail | Canonicalized + prefix checked | Rejected (`PATH_DENIED`) |
-| `..` traversal | Resolved via `canonicalize`, then prefix checked | Existing path canonicalized; `..` inside any non-existent tail rejected (`PATH_DENIED`) |
+| `..` traversal / missing outside paths | Resolved via `canonicalize` + prefix check; on `canonicalize` failure with `--allow-dir`, validates ancestor confinement first (`PATH_DENIED` outside roots, `NOT_FOUND` inside — no existence oracle) | Existing path canonicalized; `..` inside any non-existent tail rejected (`PATH_DENIED`) |
 | Symlinks / Windows junctions | Resolved via `canonicalize`; targets outside roots rejected (`PATH_DENIED`) | `symlink_metadata` checked on target and deepest existing ancestor; dangling symlinks or escaping targets rejected (`PATH_DENIED`) |
 | Secondary derived paths | `load_project` and `gui_load_project` also check referenced `binary_path` | `export_patched_binary` checks **both** `output_path` and the auto-generated `.bak` backup path |
 
@@ -55,7 +55,7 @@ If no `--allow-dir` flag is supplied, file access runs with the OS permissions o
 | Control | Implementation (`src/transport_http.rs`) | Failure Response |
 |---|---|---|
 | Bind address | Recommended loopback (`127.0.0.1:8765`). Binding a non-loopback IP without `--auth-token` logs an explicit `WARN` to `stderr`. | - |
-| DNS rebinding (`Origin`) | If `Origin` header is present, `is_allowed_origin` permits only `http://` or `https://` with exact host `localhost`, `127.0.0.1`, or `[::1]` and optional port `1..=65535`. Rejects paths, backslashes, userinfo (`@`), queries, fragments, whitespace, and foreign hosts (`localhost.evil.com`, LAN IPs, `null`). | `403 Forbidden` |
+| DNS rebinding (`Origin`) | Rejects multiple `Origin` headers (`403`). Single `Origin` permits only `http://` or `https://` with exact host `localhost`, `127.0.0.1`, or `[::1]` and optional ASCII-digit port `1..=65535`. Rejects paths, backslashes, userinfo (`@`), queries, fragments, whitespace, and foreign hosts (`localhost.evil.com`, LAN IPs, `null`). | `403 Forbidden` |
 | Bearer token auth | `--auth-token` / `VOID_MCP_AUTH_TOKEN`. Compares supplied token bytes against expected token via `constant_time_eq` (`src/hash_util.rs`). Applied to `POST`, `GET`, and `DELETE /mcp` (not `/health`). | `401 Unauthorized` + `WWW-Authenticate: Bearer realm="void-reverse-mcp"` |
 | Session isolation | 128-bit random hex `Mcp-Session-Id` generated via `getrandom`. Max `64` concurrent HTTP sessions with LRU eviction (`last_seen`). | `400 Bad Request` (missing), `404 Not Found` (unknown/closed) |
 | Header cap | `MAX_HEADER_BYTES = 16,384` (16 KiB). Rejects conflicting `Content-Length` headers (`400`). | `431 Request Header Fields Too Large` |
